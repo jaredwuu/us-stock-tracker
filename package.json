@@ -1,0 +1,135 @@
+{
+  "name": "jaredinca-stock-tracker",
+  "displayName": "Jaredinca Stock Tracker",
+  "description": "Track US stock prices in the VS Code status bar",
+  "version": "0.1.2",
+  "publisher": "Jaredinca",
+  "engines": {
+    "vscode": "^1.108.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "stockTracker.refresh",
+        "title": "Stock Tracker: Refresh Now"
+      },
+      {
+        "command": "stockTracker.watchlist.manage",
+        "title": "Stock Tracker: Manage Watchlist"
+      },
+      {
+        "command": "stockTracker.watchlist.next",
+        "title": "Stock Tracker: Next Watchlist Symbol"
+      },
+      {
+        "command": "stockTracker.showDetail",
+        "title": "Stock Tracker: Show Detail"
+      },
+      {
+        "command": "stockTracker.welcome",
+        "title": "Stock Tracker: Show Welcome Page"
+      }
+    ],
+    "configuration": {
+      "title": "Jaredinca Stock Tracker",
+      "properties": {
+        "stockTracker.refreshInterval": {
+          "type": "number",
+          "default": 60,
+          "minimum": 10,
+          "description": "Auto-refresh interval in seconds (minimum 10)"
+        },
+        "stockTracker.symbol": {
+          "type": "string",
+          "default": "GOOGL",
+          "description": "Primary stock symbol to track"
+        },
+        "stockTracker.watchlist": {
+          "type": "array",
+          "default": [
+            "GOOGL",
+            "AAPL",
+            "MSFT"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Watchlist symbols shown in rotation in the status bar"
+        },
+        "stockTracker.modelCapital": {
+          "type": "number",
+          "default": 10000,
+          "minimum": 1000,
+          "description": "Simple model account capital used for position sizing"
+        },
+        "stockTracker.modelRiskPercent": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0.1,
+          "maximum": 5,
+          "description": "Simple model max risk per trade in percent"
+        },
+        "stockTracker.modelMaxPositionPercent": {
+          "type": "number",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Simple model max single position size in percent of capital"
+        },
+        "stockTracker.modelSellPercent": {
+          "type": "number",
+          "default": 30,
+          "minimum": 5,
+          "maximum": 100,
+          "description": "Simple model suggested sell percentage when signal is Sell"
+        },
+        "stockTracker.positionShares": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Current holding shares for position-aware buy/sell planning"
+        },
+        "stockTracker.positionAvgCost": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Current holding average cost used for TP/SL and sell planning"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run package",
+    "compile": "webpack",
+    "watch": "webpack --watch",
+    "package": "webpack --mode production --devtool hidden-source-map",
+    "compile-tests": "tsc -p . --outDir out",
+    "watch-tests": "tsc -p . -w --outDir out",
+    "pretest": "npm run compile-tests && npm run compile && npm run lint",
+    "lint": "eslint src",
+    "test": "vscode-test"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "22.x",
+    "@types/vscode": "^1.108.1",
+    "@vscode/test-cli": "^0.0.12",
+    "@vscode/test-electron": "^2.5.2",
+    "eslint": "^9.39.2",
+    "ts-loader": "^9.5.4",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.52.0",
+    "webpack": "^5.104.1",
+    "webpack-cli": "^6.0.1"
+  },
+  "dependencies": {
+    "yahoo-finance2": "^3.14.1"
+  }
+}
