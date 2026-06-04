@@ -6,6 +6,20 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+## [0.1.3]
+
+- Added watchlist grouping workflow improvements in the live panel.
+- Added in-panel symbol ordering controls and group action menu.
+- Fixed UI text encoding issues and unified Chinese terminology for decision labels.
+- Polished sidebar layout for better readability on narrow panel widths.
+
+## [0.1.2]
+
+- Added watchlist group support, including create/switch/rename/delete flows.
+- Added in-panel watchlist symbol reorder controls (move up/down).
+- Added symbol search command and integrated it with the live panel.
+- Improved empty-group behavior and watchlist state persistence.
+
 ## [0.1.1]
 
 - Improved live panel with richer watchlist workflow and bilingual (Chinese/English) UI toggle.
