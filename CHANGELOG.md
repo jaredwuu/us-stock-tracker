@@ -6,6 +6,14 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+## [0.1.4]
+
+- Added in-panel position editor with shares and average cost inputs.
+- Added per-symbol position persistence and synchronized it across live panel/watchlist flows.
+- Added group decision HTML report with $10,000 simulation and operation summary.
+- Updated report simulation to account for existing holdings and model add-share limits.
+- Added watchlist row position display (shares and avg cost) next to each symbol.
+
 ## [0.1.3]
 
 - Added watchlist grouping workflow improvements in the live panel.

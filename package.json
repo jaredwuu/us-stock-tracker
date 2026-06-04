@@ -2,7 +2,7 @@
   "name": "jaredinca-stock-tracker",
   "displayName": "Jaredinca Stock Tracker",
   "description": "Track US stock prices in the VS Code status bar",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publisher": "Jaredinca",
   "engines": {
     "vscode": "^1.108.0"
@@ -47,6 +47,10 @@
       {
         "command": "stockTracker.watchlist.next",
         "title": "Stock Tracker: Next Watchlist Symbol"
+      },
+      {
+        "command": "stockTracker.watchlist.analyzeGroup",
+        "title": "Stock Tracker: Analyze Group Decisions"
       },
       {
         "command": "stockTracker.searchSymbol",
@@ -141,6 +145,11 @@
           "default": 0,
           "minimum": 0,
           "description": "Current holding average cost used for TP/SL and sell planning"
+        },
+        "stockTracker.positionsBySymbol": {
+          "type": "object",
+          "default": {},
+          "description": "Per-symbol simulated holdings, e.g. { \"AAPL\": { \"shares\": 100, \"avgCost\": 180 } }"
         }
       }
     }

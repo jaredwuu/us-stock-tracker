@@ -40,6 +40,13 @@
     .decision-notes { color:#8b949e; font-size:13px; line-height:1.4; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .decision-plan { margin-top:8px; color:#c9d1d9; font-size:13px; line-height:1.4; }
     .decision-plan-sub { margin-top:6px; color:#8b949e; font-size:12px; line-height:1.45; }
+    .position-editor { margin-top:10px; display:grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 72px; gap:8px; align-items:end; }
+    .position-field { display:grid; gap:4px; }
+    .position-label { font-size:12px; color:#94a3b8; }
+    .position-input { height:30px; border:1px solid #30363d; background:#0d1117; color:#e6edf3; border-radius:8px; padding:4px 8px; font-size:12px; }
+    .position-input:focus { outline:none; border-color:#1f6feb; }
+    .position-apply { height:30px; border:1px solid #1f6feb; background:#111f33; color:#c9d1d9; border-radius:8px; font-size:12px; cursor:pointer; }
+    .position-apply:hover { background:#1f6feb; color:#fff; }
     .decision-thresholds { margin-top:10px; font-size:12px; color:#6e7681; }
     .bar-container { background: #21262d; border-radius: 4px; height: 6px; margin-top: 8px; overflow: hidden; }
     .bar-fill { height: 100%; border-radius: 4px; transition: width 0.6s; }
@@ -78,7 +85,9 @@
     .watchlist-group-actions:hover { background:#1f6feb; color:#fff; }
     .watchlist-list { display: flex; flex-direction: column; gap: 8px; }
     .watchlist-item { display:flex; align-items:center; justify-content:space-between; gap:8px; background: #0d1117; border: 1px solid #30363d; color: #8b949e; border-radius: 10px; padding: 10px 12px; font-weight: 600; cursor: pointer; transition: border-color .2s, color .2s, background .2s; }
+    .watchlist-main { min-width:0; display:grid; gap:2px; }
     .watchlist-symbol { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .watchlist-position { font-size:11px; color:#6e7681; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .watchlist-controls { display:flex; align-items:center; gap:6px; }
     .watchlist-btn { border:1px solid #30363d; background:#161b22; color:#8b949e; border-radius:6px; width:22px; height:22px; font-size:12px; line-height:1; cursor:pointer; display:flex; align-items:center; justify-content:center; }
     .watchlist-btn:hover { border-color:#1f6feb; color:#e6edf3; }
@@ -158,6 +167,17 @@
     <div class="decision-notes" id="decisionNotes">—</div>
     <div class="decision-plan" id="decisionPlan">—</div>
     <div class="decision-plan-sub" id="decisionPlanSub">—</div>
+    <div class="position-editor">
+      <div class="position-field">
+        <label id="positionSharesLabel" class="position-label" for="positionSharesInput">Held shares (for analysis)</label>
+        <input id="positionSharesInput" class="position-input" type="number" min="0" step="1" placeholder="0" />
+      </div>
+      <div class="position-field">
+        <label id="positionAvgCostLabel" class="position-label" for="positionAvgCostInput">Avg cost ($)</label>
+        <input id="positionAvgCostInput" class="position-input" type="number" min="0" step="0.01" placeholder="0.00" />
+      </div>
+      <button id="positionSharesApply" class="position-apply" type="button">Apply</button>
+    </div>
     <div class="decision-thresholds" id="decisionThresholds">Thresholds: Buy Bias >= 67, Neutral 35-66, Reduce Risk <= 34</div>
   </div>
 
@@ -249,6 +269,7 @@
             <option id="groupActionCreate" value="create">+ Group</option>
             <option id="groupActionRename" value="rename">Rename</option>
             <option id="groupActionDelete" value="delete">Delete</option>
+            <option id="groupActionAnalyze" value="analyze">Analyze</option>
           </select>
         </div>
       </div>
@@ -272,6 +293,7 @@
         createGroup: '+ Group',
         renameGroup: 'Rename',
         deleteGroup: 'Delete',
+        analyzeGroup: 'Analyze',
         groupActions: 'Actions',
         currentGroup: 'Current Group',
         renameGroupPrompt: 'Rename group',
@@ -287,6 +309,9 @@
         dayLeft: ' day(s)',
         noClearSignal: 'No strong signals yet, waiting for clearer trend.',
         noPlan: 'Position plan unavailable.',
+        heldSharesLabel: 'Held shares (for analysis)',
+        avgCostLabel: 'Avg cost ($)',
+        apply: 'Apply',
         decisionThresholds: 'Thresholds: Buy Bias >= 67, Neutral 35-66, Reduce Risk <= 34',
         action: { buy: 'Buy', hold: 'Hold', sell: 'Sell' },
         labels: {
@@ -344,6 +369,7 @@
         createGroup: '+ 分组',
         renameGroup: '重命名',
         deleteGroup: '删除',
+        analyzeGroup: '分析',
         groupActions: '分组操作',
         currentGroup: '当前分组',
         renameGroupPrompt: '重命名分组',
@@ -359,6 +385,9 @@
         dayLeft: ' 天',
         noClearSignal: '当前暂无明确信号，等待趋势进一步确认。',
         noPlan: '暂无仓位建议。',
+        heldSharesLabel: '已买股数（用于分析）',
+        avgCostLabel: '持仓均价（$）',
+        apply: '应用',
         decisionThresholds: '阈值：买入偏向 >= 67，观望 35-66，减仓风险 <= 34',
         action: { buy: '买入偏向', hold: '观望', sell: '减仓风险' },
         labels: {
@@ -425,6 +454,7 @@
     let latestTrendColor = '#1f6feb';
     let latestChartPlot = [];
     let latestWatchlist = [];
+    let latestPositionsBySymbol = {};
     let latestActiveGroup = 'Default';
     let latestGroups = [];
 
@@ -604,11 +634,16 @@
       setText('groupActionCreate', t().createGroup);
       setText('groupActionRename', t().renameGroup);
       setText('groupActionDelete', t().deleteGroup);
+      setText('groupActionAnalyze', t().analyzeGroup);
+      setText('positionSharesLabel', t().heldSharesLabel);
+      setText('positionAvgCostLabel', t().avgCostLabel);
+      setText('positionSharesApply', t().apply);
       if (updatedAt && !latestQuote) {           
         updatedAt.textContent = t().waitingData;
       }
       updateWatchlistTitle(latestActiveGroup);
       renderGroupSelector(latestGroups, latestActiveGroup);
+      renderWatchlist(latestWatchlist, currentSymbol, latestPositionsBySymbol);
       updateQuickAddButton(latestWatchlist);
     }
 
@@ -852,7 +887,7 @@
       renderHistory(selectedHistory, color, q?.previousClose);
     }
 
-    function renderWatchlist(symbols, activeSymbol) {
+    function renderWatchlist(symbols, activeSymbol, positionsBySymbol) {
       const host = document.getElementById('watchlist');
       if (!host) {
         return;
@@ -868,9 +903,21 @@
         const item = document.createElement('div');
         item.className = 'watchlist-item' + (symbol === activeSymbol ? ' active' : '');
 
+        const main = document.createElement('div');
+        main.className = 'watchlist-main';
+
         const label = document.createElement('span');
         label.className = 'watchlist-symbol';
         label.textContent = symbol;
+
+        const posRaw = (positionsBySymbol && positionsBySymbol[symbol]) || { shares: 0, avgCost: 0 };
+        const posShares = Math.max(0, Math.floor(Number(posRaw.shares || 0)));
+        const posAvgCost = Math.max(0, Number(posRaw.avgCost || 0));
+        const positionLabel = document.createElement('span');
+        positionLabel.className = 'watchlist-position';
+        positionLabel.textContent = currentLang === 'zh'
+          ? ('持仓 ' + posShares + ' 股 @ $' + posAvgCost.toFixed(2))
+          : ('Pos ' + posShares + ' sh @ $' + posAvgCost.toFixed(2));
 
         const controls = document.createElement('div');
         controls.className = 'watchlist-controls';
@@ -911,7 +958,9 @@
           vscode.postMessage({ type: 'selectSymbol', symbol });
         });
 
-        item.appendChild(label);
+        main.appendChild(label);
+        main.appendChild(positionLabel);
+        item.appendChild(main);
         controls.appendChild(moveUpButton);
         controls.appendChild(moveDownButton);
         controls.appendChild(removeButton);
@@ -950,6 +999,39 @@
       });
     }
 
+    const positionSharesInput = document.getElementById('positionSharesInput');
+    const positionAvgCostInput = document.getElementById('positionAvgCostInput');
+    const positionSharesApply = document.getElementById('positionSharesApply');
+    function submitPositionShares() {
+      if (!positionSharesInput || !positionAvgCostInput) {
+        return;
+      }
+      const sharesValue = Number(positionSharesInput.value);
+      const avgCostValue = Number(positionAvgCostInput.value);
+      if (!Number.isFinite(sharesValue) || sharesValue < 0 || !Number.isFinite(avgCostValue) || avgCostValue < 0) {
+        return;
+      }
+      vscode.postMessage({
+        type: 'setPositionShares',
+        symbol: currentSymbol,
+        shares: Math.floor(sharesValue),
+        avgCost: Number(avgCostValue.toFixed(2)),
+      });
+    }
+    if (positionSharesApply) {
+      positionSharesApply.addEventListener('click', submitPositionShares);
+    }
+    if (positionSharesInput && positionAvgCostInput) {
+      const submitOnEnter = (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          submitPositionShares();
+        }
+      };
+      positionSharesInput.addEventListener('keydown', submitOnEnter);
+      positionAvgCostInput.addEventListener('keydown', submitOnEnter);
+    }
+
     const groupActionSelect = document.getElementById('groupActionSelect');
     if (groupActionSelect) {
       groupActionSelect.addEventListener('change', () => {
@@ -985,6 +1067,14 @@
           const confirmed = window.confirm(t().deleteGroupConfirm + ': ' + latestActiveGroup + '?');
           if (confirmed) {
             vscode.postMessage({ type: 'deleteGroup', group: latestActiveGroup });
+          }
+          groupActionSelect.value = '';
+          return;
+        }
+        if (action === 'analyze') {
+          const group = String(latestActiveGroup || '').trim();
+          if (group) {
+            vscode.postMessage({ type: 'analyzeGroup', group });
           }
           groupActionSelect.value = '';
         }
@@ -1043,9 +1133,10 @@
 
       if (payload.type === 'watchlist') {
         latestWatchlist = payload.watchlist ?? [];
+        latestPositionsBySymbol = payload.positionsBySymbol ?? {};
         latestActiveGroup = payload.activeGroup || latestActiveGroup;
         latestGroups = payload.groups ?? latestGroups;
-        renderWatchlist(latestWatchlist, payload.activeSymbol ?? '${symbol}');
+        renderWatchlist(latestWatchlist, payload.activeSymbol ?? '${symbol}', latestPositionsBySymbol);
         updateWatchlistTitle(latestActiveGroup);
         renderGroupSelector(latestGroups, latestActiveGroup);
         updateQuickAddButton(latestWatchlist);
@@ -1056,9 +1147,10 @@
       currentSymbol = q.symbol;
       latestQuote = q;
       latestWatchlist = payload.watchlist ?? [];
+      latestPositionsBySymbol = payload.positionsBySymbol ?? latestPositionsBySymbol;
       latestActiveGroup = payload.activeGroup || latestActiveGroup;
       latestGroups = payload.groups ?? latestGroups;
-      renderWatchlist(latestWatchlist, payload.activeSymbol ?? q.symbol);
+      renderWatchlist(latestWatchlist, payload.activeSymbol ?? q.symbol, latestPositionsBySymbol);
       updateWatchlistTitle(latestActiveGroup);
       renderGroupSelector(latestGroups, latestActiveGroup);
       updateQuickAddButton(latestWatchlist);
@@ -1164,6 +1256,13 @@
       planSubEl.textContent = currentLang === 'zh'
         ? ('仓位控制：当前 ' + Number(q.currentPositionPercent || 0).toFixed(1) + '% → 目标 ' + Number(q.targetPositionPercent || 0).toFixed(1) + '%；止盈/止损：$' + Number(q.suggestedTakeProfitPrice || 0).toFixed(2) + ' / $' + Number(q.suggestedStopLossPrice || 0).toFixed(2))
         : ('Position control: now ' + Number(q.currentPositionPercent || 0).toFixed(1) + '% -> target ' + Number(q.targetPositionPercent || 0).toFixed(1) + '%; TP/SL: $' + Number(q.suggestedTakeProfitPrice || 0).toFixed(2) + ' / $' + Number(q.suggestedStopLossPrice || 0).toFixed(2));
+
+      if (positionSharesInput) {
+        positionSharesInput.value = String(Math.max(0, Math.floor(Number(q.currentPositionShares || 0))));
+      }
+      if (positionAvgCostInput) {
+        positionAvgCostInput.value = Number(Math.max(0, Number(q.currentPositionAvgCost || 0))).toFixed(2);
+      }
       renderSelectedHistory(q, trendColor);
       document.getElementById('w52low').textContent   = (currentLang === 'zh' ? '低: ' : 'Low: ') + fmt(q.fiftyTwoWeekLow);
       document.getElementById('w52high').textContent  = (currentLang === 'zh' ? '高: ' : 'High: ') + fmt(q.fiftyTwoWeekHigh);

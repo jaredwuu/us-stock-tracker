@@ -16,6 +16,7 @@ Track US stock prices directly in the VS Code status bar.
 - Stock Tracker: Show Detail
 - Stock Tracker: Show Welcome Page
 - Stock Tracker: Search Symbol...
+- Stock Tracker: Analyze Group Decisions
 
 Default shortcut:
 

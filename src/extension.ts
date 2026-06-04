@@ -103,6 +103,7 @@ interface LivePanelQuoteMessage {
   activeSymbol: string;
   activeGroup: string;
   groups: string[];
+  positionsBySymbol: Record<string, { shares: number; avgCost: number }>;
 }
 
 interface LivePanelWatchlistMessage {
@@ -111,6 +112,7 @@ interface LivePanelWatchlistMessage {
   activeSymbol: string;
   activeGroup: string;
   groups: string[];
+  positionsBySymbol: Record<string, { shares: number; avgCost: number }>;
 }
 
 interface LivePanelSelectSymbolMessage {
@@ -159,6 +161,18 @@ interface LivePanelDeleteGroupMessage {
   group: string;
 }
 
+interface LivePanelAnalyzeGroupMessage {
+  type: 'analyzeGroup';
+  group?: string;
+}
+
+interface LivePanelSetPositionSharesMessage {
+  type: 'setPositionShares';
+  symbol: string;
+  shares: number;
+  avgCost?: number;
+}
+
 interface LivePanelReadyMessage {
   type: 'ready';
 }
@@ -173,6 +187,8 @@ type LivePanelInboundMessage =
   | LivePanelSwitchGroupMessage
   | LivePanelRenameGroupMessage
   | LivePanelDeleteGroupMessage
+  | LivePanelAnalyzeGroupMessage
+  | LivePanelSetPositionSharesMessage
   | LivePanelReadyMessage;
 
 const NON_US_SUFFIXES = [
@@ -362,14 +378,20 @@ function computeSimplePlan(params: {
   ma20: number | null;
   rsi14: number | null;
   decisionScore: number;
+  positionShares?: number;
+  positionAvgCost?: number;
 }) {
   const config = vscode.workspace.getConfiguration('stockTracker');
   const capital = Math.max(1000, config.get<number>('modelCapital', 10000));
   const riskPercent = Math.max(0.1, Math.min(5, config.get<number>('modelRiskPercent', 1)));
   const maxPositionPercent = Math.max(1, Math.min(100, config.get<number>('modelMaxPositionPercent', 20)));
   const sellPercent = Math.max(5, Math.min(100, config.get<number>('modelSellPercent', 30)));
-  const positionShares = Math.max(0, config.get<number>('positionShares', 0));
-  const positionAvgCost = Math.max(0, config.get<number>('positionAvgCost', 0));
+  const positionShares = params.positionShares !== undefined
+    ? Math.max(0, Math.floor(params.positionShares))
+    : Math.max(0, config.get<number>('positionShares', 0));
+  const positionAvgCost = params.positionAvgCost !== undefined
+    ? Math.max(0, params.positionAvgCost)
+    : Math.max(0, config.get<number>('positionAvgCost', 0));
 
   const trendUp = params.ma20 !== null && params.price > params.ma20;
   const trendDown = params.ma20 !== null && params.price < params.ma20;
@@ -599,11 +621,14 @@ async function fetchStockData(symbol: string): Promise<StockQuote> {
     rsi14,
     earningsDaysLeft,
   });
+  const position = getPositionForSymbol(symbol);
   const simplePlan = computeSimplePlan({
     price,
     ma20,
     rsi14,
     decisionScore: decision.score,
+    positionShares: position.shares,
+    positionAvgCost: position.avgCost,
   });
 
   return {
@@ -730,6 +755,75 @@ function parseWatchlistGroups(value: unknown): Record<string, string[]> {
     parsed[groupName] = symbols;
   }
   return parsed;
+}
+
+function parsePositionsBySymbol(value: unknown): Record<string, { shares: number; avgCost: number }> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {};
+  }
+
+  const parsed: Record<string, { shares: number; avgCost: number }> = {};
+  for (const [rawSymbol, rawPosition] of Object.entries(value as Record<string, unknown>)) {
+    const symbol = String(rawSymbol ?? '').trim().toUpperCase();
+    if (!symbol || !isLikelyUsTicker(symbol) || !rawPosition || typeof rawPosition !== 'object' || Array.isArray(rawPosition)) {
+      continue;
+    }
+
+    const sharesRaw = (rawPosition as Record<string, unknown>).shares;
+    const avgCostRaw = (rawPosition as Record<string, unknown>).avgCost;
+    const shares = typeof sharesRaw === 'number' && Number.isFinite(sharesRaw) ? Math.max(0, Math.floor(sharesRaw)) : 0;
+    const avgCost = typeof avgCostRaw === 'number' && Number.isFinite(avgCostRaw) ? Math.max(0, avgCostRaw) : 0;
+    parsed[symbol] = { shares, avgCost };
+  }
+
+  return parsed;
+}
+
+function getPositionForSymbol(symbol: string): { shares: number; avgCost: number } {
+  const normalized = symbol.trim().toUpperCase();
+  const config = vscode.workspace.getConfiguration('stockTracker');
+  const positionsBySymbol = parsePositionsBySymbol(config.get<unknown>('positionsBySymbol', {}));
+  const bySymbol = positionsBySymbol[normalized];
+  if (bySymbol) {
+    return bySymbol;
+  }
+
+  const shares = Math.max(0, config.get<number>('positionShares', 0));
+  const avgCost = Math.max(0, config.get<number>('positionAvgCost', 0));
+  return { shares, avgCost };
+}
+
+async function setPositionForSymbol(symbol: string, shares: number, avgCost?: number): Promise<boolean> {
+  const normalized = symbol.trim().toUpperCase();
+  if (!normalized || !isLikelyUsTicker(normalized)) {
+    return false;
+  }
+  if (!Number.isFinite(shares) || shares < 0) {
+    return false;
+  }
+  if (avgCost !== undefined && (!Number.isFinite(avgCost) || avgCost < 0)) {
+    return false;
+  }
+
+  const normalizedShares = Math.max(0, Math.floor(shares));
+  const normalizedAvgCost = avgCost !== undefined ? Math.max(0, avgCost) : undefined;
+  const config = vscode.workspace.getConfiguration('stockTracker');
+  const positionsBySymbol = parsePositionsBySymbol(config.get<unknown>('positionsBySymbol', {}));
+  const prev = positionsBySymbol[normalized] ?? { shares: 0, avgCost: 0 };
+  positionsBySymbol[normalized] = {
+    ...prev,
+    shares: normalizedShares,
+    avgCost: normalizedAvgCost ?? prev.avgCost,
+  };
+
+  await config.update('positionsBySymbol', positionsBySymbol, vscode.ConfigurationTarget.Global);
+  if (normalized === activeSymbol) {
+    await config.update('positionShares', normalizedShares, vscode.ConfigurationTarget.Global);
+    if (normalizedAvgCost !== undefined) {
+      await config.update('positionAvgCost', normalizedAvgCost, vscode.ConfigurationTarget.Global);
+    }
+  }
+  return true;
 }
 
 function ensureWatchlistGroups(groups: Record<string, string[]>): Record<string, string[]> {
@@ -1115,6 +1209,17 @@ function scheduleRefresh() {
   refreshTimer = setInterval(refreshStock, interval);
 }
 
+function getLivePanelPositionsSnapshot(): Record<string, { shares: number; avgCost: number }> {
+  const config = vscode.workspace.getConfiguration('stockTracker');
+  const positionsBySymbol = parsePositionsBySymbol(config.get<unknown>('positionsBySymbol', {}));
+  const snapshot: Record<string, { shares: number; avgCost: number }> = {};
+  for (const symbol of watchlistSymbols) {
+    const normalized = symbol.trim().toUpperCase();
+    snapshot[normalized] = positionsBySymbol[normalized] ?? { shares: 0, avgCost: 0 };
+  }
+  return snapshot;
+}
+
 function toLivePanelQuoteMessage(quote: StockQuote): LivePanelQuoteMessage {
   return {
     type: 'quote',
@@ -1123,6 +1228,7 @@ function toLivePanelQuoteMessage(quote: StockQuote): LivePanelQuoteMessage {
     activeSymbol,
     activeGroup,
     groups: getGroupItems(),
+    positionsBySymbol: getLivePanelPositionsSnapshot(),
   };
 }
 
@@ -1133,6 +1239,7 @@ function toLivePanelWatchlistMessage(): LivePanelWatchlistMessage {
     activeSymbol,
     activeGroup,
     groups: getGroupItems(),
+    positionsBySymbol: getLivePanelPositionsSnapshot(),
   };
 }
 
@@ -1281,6 +1388,332 @@ async function handleLivePanelDeleteGroup(group: string) {
   await deleteWatchlistGroupByValue(group);
 }
 
+async function handleLivePanelSetPositionShares(symbol: string, shares: number, avgCost?: number) {
+  const updated = await setPositionForSymbol(symbol, shares, avgCost);
+  if (!updated) {
+    vscode.window.showWarningMessage('Invalid position value.');
+    return;
+  }
+
+  const normalized = symbol.trim().toUpperCase();
+  if (normalized === activeSymbol) {
+    await refreshStock({ advanceAfterSuccess: false });
+    return;
+  }
+
+  if (livePanel && livePanelSymbol === normalized) {
+    await handleLivePanelSymbolSelection(normalized);
+  }
+}
+
+function getActionPriority(action: 'Buy' | 'Hold' | 'Sell'): number {
+  if (action === 'Sell') {
+    return 0;
+  }
+  if (action === 'Buy') {
+    return 1;
+  }
+  return 2;
+}
+
+function escapeMarkdownCell(value: string): string {
+  return value.replace(/\|/g, '\\|');
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+async function analyzeWatchlistGroupDecisions(forcedGroup?: string) {
+  const groups = getGroupItems();
+  if (groups.length === 0) {
+    vscode.window.showInformationMessage('No watchlist groups found.');
+    return;
+  }
+
+  let targetGroup = normalizeGroupName(forcedGroup ?? '');
+  if (!targetGroup || !watchlistGroups[targetGroup]) {
+    const picked = await vscode.window.showQuickPick(
+      groups.map((group) => ({
+        label: group,
+        description: group === activeGroup ? 'Current group' : undefined,
+      })),
+      {
+        title: 'Analyze Group Decisions',
+        placeHolder: 'Choose a watchlist group to analyze',
+      }
+    );
+
+    if (!picked) {
+      return;
+    }
+    targetGroup = picked.label;
+  }
+
+  const symbols = watchlistGroups[targetGroup] ?? [];
+  if (symbols.length === 0) {
+    vscode.window.showInformationMessage(`Group ${targetGroup} has no symbols.`);
+    return;
+  }
+
+  const result = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: `Analyzing ${targetGroup} (${symbols.length} symbols)...`,
+      cancellable: false,
+    },
+    async (progress) => {
+      const quotes: StockQuote[] = [];
+      const failed: string[] = [];
+
+      for (let i = 0; i < symbols.length; i++) {
+        const symbol = symbols[i];
+        progress.report({ message: `${i + 1}/${symbols.length} ${symbol}` });
+        try {
+          quotes.push(await fetchStockData(symbol));
+        } catch {
+          failed.push(symbol);
+        }
+      }
+
+      return { quotes, failed };
+    }
+  );
+
+  if (result.quotes.length === 0) {
+    vscode.window.showErrorMessage(`Failed to analyze ${targetGroup}. Please check network and try again.`);
+    return;
+  }
+
+  const sorted = [...result.quotes].sort((a, b) => {
+    const actionCmp = getActionPriority(a.simpleAction) - getActionPriority(b.simpleAction);
+    if (actionCmp !== 0) {
+      return actionCmp;
+    }
+    return b.simpleConfidence - a.simpleConfidence;
+  });
+
+  const buyCount = sorted.filter((q) => q.simpleAction === 'Buy').length;
+  const sellCount = sorted.filter((q) => q.simpleAction === 'Sell').length;
+  const holdCount = sorted.length - buyCount - sellCount;
+
+  const simulationCapital = 10000;
+  const existingPositionValue = sorted.reduce(
+    (sum, q) => sum + Math.max(0, q.currentPositionShares) * Math.max(0, q.price),
+    0
+  );
+  const simulationBudget = Math.max(0, simulationCapital - existingPositionValue);
+  const buyCandidates = sorted.filter((q) => q.simpleAction === 'Buy' && q.price > 0 && q.suggestedBuyShares > 0);
+  const simulationBySymbol = new Map<string, { shares: number; cost: number }>();
+  let simulatedInvested = 0;
+
+  if (buyCandidates.length > 0) {
+    const totalWeight = buyCandidates.reduce((sum, q) => sum + Math.max(1, q.simpleConfidence), 0);
+
+    for (const q of buyCandidates) {
+      const weight = Math.max(1, q.simpleConfidence);
+      const targetBudget = (simulationBudget * weight) / Math.max(totalWeight, 1);
+      const sharesByBudget = Math.max(0, Math.floor(targetBudget / q.price));
+      const shares = Math.max(0, Math.min(q.suggestedBuyShares, sharesByBudget));
+      const cost = shares * q.price;
+      simulationBySymbol.set(q.symbol, { shares, cost });
+      simulatedInvested += cost;
+    }
+
+    let cashLeft = Math.max(0, simulationBudget - simulatedInvested);
+    const rankedBuys = [...buyCandidates].sort((a, b) => b.simpleConfidence - a.simpleConfidence);
+
+    while (cashLeft > 0.01) {
+      let boughtThisRound = false;
+      for (const q of rankedBuys) {
+        if (q.price <= 0 || cashLeft + 1e-6 < q.price) {
+          continue;
+        }
+        const prev = simulationBySymbol.get(q.symbol) ?? { shares: 0, cost: 0 };
+        if (prev.shares >= q.suggestedBuyShares) {
+          continue;
+        }
+        const next = { shares: prev.shares + 1, cost: prev.cost + q.price };
+        simulationBySymbol.set(q.symbol, next);
+        simulatedInvested += q.price;
+        cashLeft -= q.price;
+        boughtThisRound = true;
+      }
+      if (!boughtThisRound) {
+        break;
+      }
+    }
+  }
+
+  const simulatedCashLeft = Math.max(0, simulationBudget - simulatedInvested);
+
+  const operationItemsHtml = sorted.map((q) => {
+    if (q.simpleAction === 'Buy') {
+      const simulated = simulationBySymbol.get(q.symbol);
+      const simulatedShares = simulated?.shares ?? 0;
+      const simulatedCost = simulated?.cost ?? 0;
+      return `<li><strong>${escapeHtml(q.symbol)}:</strong> BUY ${simulatedShares} sh (~$${simulatedCost.toFixed(2)}), model add target ${q.suggestedBuyShares} sh near $${q.suggestedBuyPrice.toFixed(2)}.</li>`;
+    }
+    if (q.simpleAction === 'Sell') {
+      return `<li><strong>${escapeHtml(q.symbol)}:</strong> SELL ${q.suggestedSellShares} sh (~$${q.suggestedSellAmount.toFixed(2)}), reference reduce ${q.suggestedSellPercent}%.</li>`;
+    }
+    return `<li><strong>${escapeHtml(q.symbol)}:</strong> HOLD and monitor trend/volume for confirmation.</li>`;
+  }).join('');
+
+  const simulatedBuyRowsHtml = sorted
+    .filter((q) => q.simpleAction === 'Buy')
+    .map((q) => {
+      const simulated = simulationBySymbol.get(q.symbol) ?? { shares: 0, cost: 0 };
+      return `<tr>
+        <td>${escapeHtml(q.symbol)}</td>
+        <td>${q.currentPositionShares} @ $${q.currentPositionAvgCost.toFixed(2)}</td>
+        <td>${q.suggestedBuyShares}</td>
+        <td>${simulated.shares}</td>
+        <td>$${simulated.cost.toFixed(2)}</td>
+        <td>$${q.price.toFixed(2)}</td>
+        <td>${q.simpleConfidence}%</td>
+      </tr>`;
+    })
+    .join('');
+
+  const rowsHtml = sorted.map((q) => {
+    const sign = q.changePercent >= 0 ? '+' : '';
+    const position = `${q.currentPositionShares} sh @ $${q.currentPositionAvgCost.toFixed(2)} | ${q.currentPositionPercent.toFixed(1)}% -> ${q.targetPositionPercent.toFixed(1)}%`;
+    const nextStep = q.simpleAction === 'Sell'
+      ? `Trim ${q.suggestedSellShares} sh near $${q.suggestedSellPrice.toFixed(2)}`
+      : q.simpleAction === 'Buy'
+        ? `Add ${q.suggestedBuyShares} sh near $${q.suggestedBuyPrice.toFixed(2)}`
+        : 'No size change';
+    const actionClass = q.simpleAction === 'Sell' ? 'sell' : (q.simpleAction === 'Buy' ? 'buy' : 'hold');
+    const simulated = simulationBySymbol.get(q.symbol);
+    const simulatedText = q.simpleAction === 'Buy'
+      ? `${simulated?.shares ?? 0} sh / $${(simulated?.cost ?? 0).toFixed(2)}`
+      : '-';
+    return `<tr>
+      <td>${escapeHtml(q.symbol)}</td>
+      <td><span class="pill ${actionClass}">${escapeHtml(q.simpleAction)}</span></td>
+      <td>${q.simpleConfidence}%</td>
+      <td>${escapeHtml(`${q.decisionSignal} (${q.decisionScore})`)}</td>
+      <td>$${q.price.toFixed(2)}</td>
+      <td>${escapeHtml(`${sign}${q.changePercent.toFixed(2)}%`)}</td>
+      <td>${escapeHtml(position)}</td>
+      <td>${escapeHtml(simulatedText)}</td>
+      <td>${escapeHtml(nextStep)}</td>
+      <td>${escapeHtml(q.simpleReason)}</td>
+    </tr>`;
+  }).join('');
+
+  const failedHtml = result.failed.length > 0
+    ? `<div class="warn">Failed symbols: ${escapeHtml(result.failed.join(', '))}</div>`
+    : '';
+
+  const reportHtml = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Group Decision Report</title>
+  <style>
+    body { margin: 0; padding: 20px; background: #0b1020; color: #e5e7eb; font-family: 'Segoe UI', sans-serif; }
+    .wrap { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
+    .card { background: #121a2b; border: 1px solid #243049; border-radius: 12px; padding: 14px; }
+    h1 { margin: 0 0 8px; font-size: 22px; }
+    .meta { display: flex; flex-wrap: wrap; gap: 10px; color: #9ca3af; font-size: 13px; }
+    .warn { margin-top: 8px; color: #fca5a5; }
+    .summary { font-size: 14px; line-height: 1.6; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #25324e; vertical-align: top; }
+    th { color: #93c5fd; font-weight: 600; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+    .pill.buy { background: #133327; color: #86efac; border: 1px solid #166534; }
+    .pill.sell { background: #3f1d2e; color: #fca5a5; border: 1px solid #7f1d1d; }
+    .pill.hold { background: #3a300f; color: #fde68a; border: 1px solid #92400e; }
+    ul { margin: 8px 0 0 20px; display: grid; gap: 6px; }
+    .note { color: #94a3b8; font-size: 12px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Stock Tracker Group Decision Report</h1>
+      <div class="meta">
+        <span>Group: ${escapeHtml(targetGroup)}</span>
+        <span>Generated: ${escapeHtml(new Date().toLocaleString())}</span>
+        <span>Summary: Buy ${buyCount} | Hold ${holdCount} | Sell ${sellCount}</span>
+        <span>Simulation Capital: $${simulationCapital.toFixed(2)}</span>
+        <span>Existing Position Value: $${existingPositionValue.toFixed(2)}</span>
+        <span>Available to Deploy: $${simulationBudget.toFixed(2)}</span>
+        <span>Invested: $${simulatedInvested.toFixed(2)}</span>
+        <span>Cash Left: $${simulatedCashLeft.toFixed(2)}</span>
+      </div>
+      ${failedHtml}
+    </div>
+    <div class="card summary">
+      <strong>Quick Take:</strong>
+      <div>Prioritize <span class="pill sell">Sell</span>, then <span class="pill buy">Buy</span>, and keep <span class="pill hold">Hold</span> positions monitored.</div>
+      <ul>${operationItemsHtml}</ul>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 8px; font-size:16px;">$10,000 Buy Simulation by Group</h3>
+      ${simulatedBuyRowsHtml
+        ? `<table>
+            <thead>
+              <tr>
+                <th>Symbol</th>
+                <th>Current Holding</th>
+                <th>Model Add (sh)</th>
+                <th>Simulated Shares</th>
+                <th>Simulated Cost</th>
+                <th>Last Price</th>
+                <th>Confidence</th>
+              </tr>
+            </thead>
+            <tbody>${simulatedBuyRowsHtml}</tbody>
+          </table>`
+        : '<div style="color:#9ca3af;">No Buy signals in this group, so no simulated purchases were made.</div>'}
+    </div>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Symbol</th>
+            <th>Action</th>
+            <th>Confidence</th>
+            <th>Decision</th>
+            <th>Price</th>
+            <th>Change</th>
+            <th>Position</th>
+            <th>Sim Buy (10000)</th>
+            <th>Next Step</th>
+            <th>Reason</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+      <div class="note">Decisions are model-based references and not financial advice.</div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+  const reportPanel = vscode.window.createWebviewPanel(
+    'stockTrackerGroupDecisionReport',
+    `Decision Report - ${targetGroup}`,
+    vscode.ViewColumn.One,
+    { enableScripts: false }
+  );
+  reportPanel.webview.html = reportHtml;
+
+  vscode.window.showInformationMessage(`Analysis complete: Buy ${buyCount}, Hold ${holdCount}, Sell ${sellCount}.`);
+}
+
 function restartLivePanelPolling() {
   if (livePanelTimer) {
     clearInterval(livePanelTimer);
@@ -1412,6 +1845,24 @@ function createOrReuseLivePanel(
 
       if (message.type === 'deleteGroup' && typeof message.group === 'string') {
         await handleLivePanelDeleteGroup(message.group);
+        return;
+      }
+
+      if (message.type === 'analyzeGroup') {
+        await analyzeWatchlistGroupDecisions(typeof message.group === 'string' ? message.group : undefined);
+        return;
+      }
+
+      if (
+        message.type === 'setPositionShares' &&
+        typeof message.symbol === 'string' &&
+        typeof message.shares === 'number'
+      ) {
+        await handleLivePanelSetPositionShares(
+          message.symbol,
+          message.shares,
+          typeof message.avgCost === 'number' ? message.avgCost : undefined
+        );
       }
     });
   } else {
@@ -1446,6 +1897,7 @@ async function showWatchlistManager() {
       { label: '$(new-file) Create Group', value: 'create-group' },
       { label: '$(edit) Rename Group', value: 'rename-group' },
       { label: '$(x) Delete Group', value: 'delete-group' },
+      { label: '$(graph) Analyze Group Decisions', value: 'analyze-group' },
       { label: '$(list-unordered) Show Groups', value: 'show-groups' },
       { label: '$(list-ordered) Show Watchlist', value: 'show' },
     ],
@@ -1486,6 +1938,11 @@ async function showWatchlistManager() {
 
   if (action.value === 'delete-group') {
     await deleteWatchlistGroup();
+    return;
+  }
+
+  if (action.value === 'analyze-group') {
+    await analyzeWatchlistGroupDecisions();
     return;
   }
 
@@ -1751,6 +2208,12 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('stockTracker.watchlist.next', async () => {
       moveToNextWatchlistSymbol();
       await refreshStock({ advanceAfterSuccess: false });
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('stockTracker.watchlist.analyzeGroup', async () => {
+      await analyzeWatchlistGroupDecisions();
     })
   );
 
