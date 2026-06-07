@@ -47,6 +47,9 @@
     .position-input:focus { outline:none; border-color:#1f6feb; }
     .position-apply { height:30px; border:1px solid #1f6feb; background:#111f33; color:#c9d1d9; border-radius:8px; font-size:12px; cursor:pointer; }
     .position-apply:hover { background:#1f6feb; color:#fff; }
+    .position-tools { margin-top:8px; display:flex; gap:8px; }
+    .position-tool-btn { flex:1; height:30px; border:1px solid #30363d; background:#0d1117; color:#c9d1d9; border-radius:8px; font-size:12px; cursor:pointer; }
+    .position-tool-btn:hover { border-color:#1f6feb; color:#e6edf3; }
     .decision-thresholds { margin-top:10px; font-size:12px; color:#6e7681; }
     .bar-container { background: #21262d; border-radius: 4px; height: 6px; margin-top: 8px; overflow: hidden; }
     .bar-fill { height: 100%; border-radius: 4px; transition: width 0.6s; }
@@ -178,6 +181,10 @@
       </div>
       <button id="positionSharesApply" class="position-apply" type="button">Apply</button>
     </div>
+    <div class="position-tools">
+      <button id="configureRiskBtn" class="position-tool-btn" type="button">TP/SL</button>
+      <button id="backtestBtn" class="position-tool-btn" type="button">Backtest</button>
+    </div>
     <div class="decision-thresholds" id="decisionThresholds">Thresholds: Buy Bias >= 67, Neutral 35-66, Reduce Risk <= 34</div>
   </div>
 
@@ -301,6 +308,7 @@
         live: 'Live',
         waitingData: 'waiting for data...',
         fetchFailed: 'fetch failed, retrying...',
+        invalidPositionInput: 'Invalid holding input. Use numbers only.',
         source: 'Price and analyst data from Yahoo Finance',
         chartTitleSuffix: ' Price Trend',
         prevClose: 'Prev Close ',
@@ -312,6 +320,8 @@
         heldSharesLabel: 'Held shares (for analysis)',
         avgCostLabel: 'Avg cost ($)',
         apply: 'Apply',
+        configureRisk: 'TP/SL',
+        backtest: 'Backtest',
         decisionThresholds: 'Thresholds: Buy Bias >= 67, Neutral 35-66, Reduce Risk <= 34',
         action: { buy: 'Buy', hold: 'Hold', sell: 'Sell' },
         labels: {
@@ -377,6 +387,7 @@
         live: '实时',
         waitingData: '等待数据中...',
         fetchFailed: '拉取失败，正在重试...',
+        invalidPositionInput: '持仓输入无效，请只输入数字。',
         source: '价格与分析师数据来自 Yahoo Finance',
         chartTitleSuffix: ' 价格趋势',
         prevClose: '昨收 ',
@@ -388,6 +399,8 @@
         heldSharesLabel: '已买股数（用于分析）',
         avgCostLabel: '持仓均价（$）',
         apply: '应用',
+        configureRisk: '止盈止损',
+        backtest: '历史回测',
         decisionThresholds: '阈值：买入偏向 >= 67，观望 35-66，减仓风险 <= 34',
         action: { buy: '买入偏向', hold: '观望', sell: '减仓风险' },
         labels: {
@@ -457,6 +470,7 @@
     let latestPositionsBySymbol = {};
     let latestActiveGroup = 'Default';
     let latestGroups = [];
+    let positionInputsDirty = false;
 
     function t() {
       return i18n[currentLang] || i18n.en;
@@ -638,6 +652,8 @@
       setText('positionSharesLabel', t().heldSharesLabel);
       setText('positionAvgCostLabel', t().avgCostLabel);
       setText('positionSharesApply', t().apply);
+      setText('configureRiskBtn', t().configureRisk);
+      setText('backtestBtn', t().backtest);
       if (updatedAt && !latestQuote) {           
         updatedAt.textContent = t().waitingData;
       }
@@ -1002,13 +1018,32 @@
     const positionSharesInput = document.getElementById('positionSharesInput');
     const positionAvgCostInput = document.getElementById('positionAvgCostInput');
     const positionSharesApply = document.getElementById('positionSharesApply');
+    const configureRiskButton = document.getElementById('configureRiskBtn');
+    const backtestButton = document.getElementById('backtestBtn');
+
+    function parseNonNegativeNumber(value) {
+      const normalized = String(value ?? '').trim().replace(/[$,\s]/g, '');
+      if (!normalized) {
+        return null;
+      }
+      const parsed = Number(normalized);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        return null;
+      }
+      return parsed;
+    }
+
     function submitPositionShares() {
       if (!positionSharesInput || !positionAvgCostInput) {
         return;
       }
-      const sharesValue = Number(positionSharesInput.value);
-      const avgCostValue = Number(positionAvgCostInput.value);
-      if (!Number.isFinite(sharesValue) || sharesValue < 0 || !Number.isFinite(avgCostValue) || avgCostValue < 0) {
+      const sharesValue = parseNonNegativeNumber(positionSharesInput.value);
+      const avgCostValue = parseNonNegativeNumber(positionAvgCostInput.value);
+      if (sharesValue === null || avgCostValue === null) {
+        const updatedAt = document.getElementById('updatedAt');
+        if (updatedAt) {
+          updatedAt.textContent = t().invalidPositionInput;
+        }
         return;
       }
       vscode.postMessage({
@@ -1017,19 +1052,37 @@
         shares: Math.floor(sharesValue),
         avgCost: Number(avgCostValue.toFixed(2)),
       });
+      positionInputsDirty = false;
     }
     if (positionSharesApply) {
       positionSharesApply.addEventListener('click', submitPositionShares);
     }
     if (positionSharesInput && positionAvgCostInput) {
+      const markPositionDirty = () => {
+        positionInputsDirty = true;
+      };
       const submitOnEnter = (event) => {
         if (event.key === 'Enter') {
           event.preventDefault();
           submitPositionShares();
         }
       };
+      positionSharesInput.addEventListener('input', markPositionDirty);
+      positionAvgCostInput.addEventListener('input', markPositionDirty);
       positionSharesInput.addEventListener('keydown', submitOnEnter);
       positionAvgCostInput.addEventListener('keydown', submitOnEnter);
+    }
+
+    if (configureRiskButton) {
+      configureRiskButton.addEventListener('click', () => {
+        vscode.postMessage({ type: 'configureRisk', symbol: currentSymbol });
+      });
+    }
+
+    if (backtestButton) {
+      backtestButton.addEventListener('click', () => {
+        vscode.postMessage({ type: 'backtestSymbol', symbol: currentSymbol });
+      });
     }
 
     const groupActionSelect = document.getElementById('groupActionSelect');
@@ -1257,10 +1310,10 @@
         ? ('仓位控制：当前 ' + Number(q.currentPositionPercent || 0).toFixed(1) + '% → 目标 ' + Number(q.targetPositionPercent || 0).toFixed(1) + '%；止盈/止损：$' + Number(q.suggestedTakeProfitPrice || 0).toFixed(2) + ' / $' + Number(q.suggestedStopLossPrice || 0).toFixed(2))
         : ('Position control: now ' + Number(q.currentPositionPercent || 0).toFixed(1) + '% -> target ' + Number(q.targetPositionPercent || 0).toFixed(1) + '%; TP/SL: $' + Number(q.suggestedTakeProfitPrice || 0).toFixed(2) + ' / $' + Number(q.suggestedStopLossPrice || 0).toFixed(2));
 
-      if (positionSharesInput) {
+      if (positionSharesInput && !positionInputsDirty) {
         positionSharesInput.value = String(Math.max(0, Math.floor(Number(q.currentPositionShares || 0))));
       }
-      if (positionAvgCostInput) {
+      if (positionAvgCostInput && !positionInputsDirty) {
         positionAvgCostInput.value = Number(Math.max(0, Number(q.currentPositionAvgCost || 0))).toFixed(2);
       }
       renderSelectedHistory(q, trendColor);

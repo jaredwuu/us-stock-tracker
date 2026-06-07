@@ -79,6 +79,16 @@ interface StockQuote {
   timestamp: Date;
 }
 
+interface SymbolRiskConfig {
+  takeProfitPercent: number;
+  stopLossPercent: number;
+}
+
+interface SymbolPriceAlertConfig {
+  above: number | null;
+  below: number | null;
+}
+
 const yahooFinance = new YahooFinance({ suppressNotices: ['yahooSurvey'] });
 
 let statusBarItem: vscode.StatusBarItem;
@@ -95,6 +105,8 @@ let livePanelTimer: NodeJS.Timeout | undefined;
 let livePanelSymbol: string | undefined;
 let pendingLivePanelQuote: StockQuote | undefined;
 const DEFAULT_WATCHLIST_GROUP = 'Default';
+const triggeredPriceAlertKeys = new Set<string>();
+const lastSignalBySymbol = new Map<string, StockQuote['decisionSignal']>();
 
 interface LivePanelQuoteMessage {
   type: 'quote';
@@ -173,6 +185,16 @@ interface LivePanelSetPositionSharesMessage {
   avgCost?: number;
 }
 
+interface LivePanelConfigureRiskMessage {
+  type: 'configureRisk';
+  symbol: string;
+}
+
+interface LivePanelBacktestSymbolMessage {
+  type: 'backtestSymbol';
+  symbol: string;
+}
+
 interface LivePanelReadyMessage {
   type: 'ready';
 }
@@ -189,6 +211,8 @@ type LivePanelInboundMessage =
   | LivePanelDeleteGroupMessage
   | LivePanelAnalyzeGroupMessage
   | LivePanelSetPositionSharesMessage
+  | LivePanelConfigureRiskMessage
+  | LivePanelBacktestSymbolMessage
   | LivePanelReadyMessage;
 
 const NON_US_SUFFIXES = [
@@ -224,6 +248,98 @@ function toFiniteNumber(value: unknown): number | null {
     return null;
   }
   return value;
+}
+
+function parseRiskBySymbol(value: unknown): Record<string, SymbolRiskConfig> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {};
+  }
+
+  const parsed: Record<string, SymbolRiskConfig> = {};
+  for (const [rawSymbol, rawConfig] of Object.entries(value as Record<string, unknown>)) {
+    const symbol = String(rawSymbol ?? '').trim().toUpperCase();
+    if (!symbol || !isLikelyUsTicker(symbol) || !rawConfig || typeof rawConfig !== 'object' || Array.isArray(rawConfig)) {
+      continue;
+    }
+
+    const obj = rawConfig as Record<string, unknown>;
+    const takeProfitRaw = typeof obj.takeProfitPercent === 'number' ? obj.takeProfitPercent : null;
+    const stopLossRaw = typeof obj.stopLossPercent === 'number' ? obj.stopLossPercent : null;
+    if (takeProfitRaw === null || stopLossRaw === null) {
+      continue;
+    }
+
+    const takeProfitPercent = Math.max(1, Math.min(200, takeProfitRaw));
+    const stopLossPercent = Math.max(0.5, Math.min(95, stopLossRaw));
+    parsed[symbol] = { takeProfitPercent, stopLossPercent };
+  }
+
+  return parsed;
+}
+
+function getSymbolRiskConfig(symbol: string): SymbolRiskConfig {
+  const config = vscode.workspace.getConfiguration('stockTracker');
+  const defaultTakeProfit = Math.max(1, Math.min(200, config.get<number>('defaultTakeProfitPercent', 10)));
+  const defaultStopLoss = Math.max(0.5, Math.min(95, config.get<number>('defaultStopLossPercent', 5)));
+  const riskBySymbol = parseRiskBySymbol(config.get<unknown>('riskBySymbol', {}));
+  const normalized = symbol.trim().toUpperCase();
+  return riskBySymbol[normalized] ?? { takeProfitPercent: defaultTakeProfit, stopLossPercent: defaultStopLoss };
+}
+
+async function setSymbolRiskConfig(symbol: string, takeProfitPercent: number, stopLossPercent: number): Promise<boolean> {
+  const normalized = symbol.trim().toUpperCase();
+  if (!normalized || !isLikelyUsTicker(normalized)) {
+    return false;
+  }
+  if (!Number.isFinite(takeProfitPercent) || takeProfitPercent <= 0) {
+    return false;
+  }
+  if (!Number.isFinite(stopLossPercent) || stopLossPercent <= 0 || stopLossPercent >= 100) {
+    return false;
+  }
+
+  const config = vscode.workspace.getConfiguration('stockTracker');
+  const riskBySymbol = parseRiskBySymbol(config.get<unknown>('riskBySymbol', {}));
+  riskBySymbol[normalized] = {
+    takeProfitPercent: Math.max(1, Math.min(200, takeProfitPercent)),
+    stopLossPercent: Math.max(0.5, Math.min(95, stopLossPercent)),
+  };
+  await config.update('riskBySymbol', riskBySymbol, vscode.ConfigurationTarget.Global);
+  return true;
+}
+
+function parsePriceAlertsBySymbol(value: unknown): Record<string, SymbolPriceAlertConfig> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {};
+  }
+
+  const parsed: Record<string, SymbolPriceAlertConfig> = {};
+  for (const [rawSymbol, rawConfig] of Object.entries(value as Record<string, unknown>)) {
+    const symbol = String(rawSymbol ?? '').trim().toUpperCase();
+    if (!symbol || !isLikelyUsTicker(symbol)) {
+      continue;
+    }
+
+    let above: number | null = null;
+    let below: number | null = null;
+    if (typeof rawConfig === 'number' && Number.isFinite(rawConfig) && rawConfig > 0) {
+      above = rawConfig;
+    } else if (rawConfig && typeof rawConfig === 'object' && !Array.isArray(rawConfig)) {
+      const obj = rawConfig as Record<string, unknown>;
+      if (typeof obj.above === 'number' && Number.isFinite(obj.above) && obj.above > 0) {
+        above = obj.above;
+      }
+      if (typeof obj.below === 'number' && Number.isFinite(obj.below) && obj.below > 0) {
+        below = obj.below;
+      }
+    }
+
+    if (above !== null || below !== null) {
+      parsed[symbol] = { above, below };
+    }
+  }
+
+  return parsed;
 }
 
 function computeMovingAverage(closes: number[], window: number): number | null {
@@ -374,6 +490,7 @@ function computeDecisionSummary(params: {
 }
 
 function computeSimplePlan(params: {
+  symbol: string;
   price: number;
   ma20: number | null;
   rsi14: number | null;
@@ -386,6 +503,7 @@ function computeSimplePlan(params: {
   const riskPercent = Math.max(0.1, Math.min(5, config.get<number>('modelRiskPercent', 1)));
   const maxPositionPercent = Math.max(1, Math.min(100, config.get<number>('modelMaxPositionPercent', 20)));
   const sellPercent = Math.max(5, Math.min(100, config.get<number>('modelSellPercent', 30)));
+  const riskConfig = getSymbolRiskConfig(params.symbol);
   const positionShares = params.positionShares !== undefined
     ? Math.max(0, Math.floor(params.positionShares))
     : Math.max(0, config.get<number>('positionShares', 0));
@@ -424,12 +542,13 @@ function computeSimplePlan(params: {
   const suggestedBuyPrice = params.ma20 !== null
     ? Math.min(params.price, params.ma20 * 1.01)
     : params.price;
+  const stopPriceByPct = params.price * (1 - riskConfig.stopLossPercent / 100);
   const stopPrice = positionAvgCost > 0
-    ? positionAvgCost * 0.95
-    : (params.ma20 !== null ? Math.min(params.ma20, params.price * 0.97) : params.price * 0.95);
+    ? positionAvgCost * (1 - riskConfig.stopLossPercent / 100)
+    : (params.ma20 !== null ? Math.min(params.ma20, stopPriceByPct) : stopPriceByPct);
   const takeProfitPrice = positionAvgCost > 0
-    ? positionAvgCost * 1.10
-    : params.price * 1.08;
+    ? positionAvgCost * (1 + riskConfig.takeProfitPercent / 100)
+    : params.price * (1 + riskConfig.takeProfitPercent / 100);
   const riskPerShare = Math.max(0.01, params.price - stopPrice);
   const riskBudget = capital * (riskPercent / 100);
   const sharesByRisk = Math.floor(riskBudget / riskPerShare);
@@ -623,6 +742,7 @@ async function fetchStockData(symbol: string): Promise<StockQuote> {
   });
   const position = getPositionForSymbol(symbol);
   const simplePlan = computeSimplePlan({
+    symbol,
     price,
     ma20,
     rsi14,
@@ -1149,6 +1269,46 @@ function updateStatusBar(quote: StockQuote) {
   statusBarItem.tooltip.isTrusted = true;
 }
 
+function evaluateQuoteAlerts(quote: StockQuote) {
+  const config = vscode.workspace.getConfiguration('stockTracker');
+  if (!config.get<boolean>('alertsEnabled', true)) {
+    return;
+  }
+
+  const priceAlerts = parsePriceAlertsBySymbol(config.get<unknown>('priceAlertsBySymbol', {}));
+  const rule = priceAlerts[quote.symbol];
+  if (rule?.above !== null && rule?.above !== undefined) {
+    const key = `${quote.symbol}:above:${rule.above.toFixed(4)}`;
+    if (quote.price >= rule.above && !triggeredPriceAlertKeys.has(key)) {
+      triggeredPriceAlertKeys.add(key);
+      vscode.window.showWarningMessage(
+        `Stock Tracker alert: ${quote.symbol} reached $${quote.price.toFixed(2)} (>= $${rule.above.toFixed(2)}).`
+      );
+    }
+  }
+  if (rule?.below !== null && rule?.below !== undefined) {
+    const key = `${quote.symbol}:below:${rule.below.toFixed(4)}`;
+    if (quote.price <= rule.below && !triggeredPriceAlertKeys.has(key)) {
+      triggeredPriceAlertKeys.add(key);
+      vscode.window.showWarningMessage(
+        `Stock Tracker alert: ${quote.symbol} reached $${quote.price.toFixed(2)} (<= $${rule.below.toFixed(2)}).`
+      );
+    }
+  }
+
+  if (!config.get<boolean>('signalAlertsEnabled', true)) {
+    return;
+  }
+
+  const prevSignal = lastSignalBySymbol.get(quote.symbol);
+  if (prevSignal && prevSignal !== quote.decisionSignal) {
+    vscode.window.showInformationMessage(
+      `Stock Tracker signal: ${quote.symbol} changed from ${prevSignal} to ${quote.decisionSignal}.`
+    );
+  }
+  lastSignalBySymbol.set(quote.symbol, quote.decisionSignal);
+}
+
 async function refreshStock(options?: { advanceAfterSuccess?: boolean }) {
   if (watchlistSymbols.length === 0) {
     statusBarItem.text = `$(graph) ${activeGroup} (empty)`;
@@ -1173,6 +1333,7 @@ async function refreshStock(options?: { advanceAfterSuccess?: boolean }) {
     const quote = await fetchStockData(activeSymbol);
     lastQuote = quote;
     updateStatusBar(quote);
+    evaluateQuoteAlerts(quote);
     // Keep an open live panel in sync immediately instead of waiting for the next poll tick.
     if (livePanel && livePanel.visible) {
       if (livePanelSymbol === quote.symbol) {
@@ -1853,6 +2014,16 @@ function createOrReuseLivePanel(
         return;
       }
 
+      if (message.type === 'configureRisk' && typeof message.symbol === 'string') {
+        await configureSymbolTakeProfitStopLoss(message.symbol);
+        return;
+      }
+
+      if (message.type === 'backtestSymbol' && typeof message.symbol === 'string') {
+        await runMiniBacktestForSymbol(message.symbol);
+        return;
+      }
+
       if (
         message.type === 'setPositionShares' &&
         typeof message.symbol === 'string' &&
@@ -1886,6 +2057,205 @@ function showSearchResultPanel(q: StockQuote) {
   createOrReuseLivePanel(q.symbol, q, `${q.symbol} - ${q.longName}`);
 }
 
+function getSelectableSymbols(): string[] {
+  const set = new Set<string>();
+  for (const symbol of watchlistSymbols) {
+    set.add(symbol.trim().toUpperCase());
+  }
+  if (activeSymbol) {
+    set.add(activeSymbol.trim().toUpperCase());
+  }
+  return Array.from(set).filter((symbol) => symbol && isLikelyUsTicker(symbol));
+}
+
+async function pickSymbolForAction(title: string, placeHolder: string): Promise<string | undefined> {
+  const symbols = getSelectableSymbols();
+  if (symbols.length === 0) {
+    return undefined;
+  }
+
+  if (symbols.length === 1) {
+    return symbols[0];
+  }
+
+  const picked = await vscode.window.showQuickPick(
+    symbols.map((symbol) => ({
+      label: symbol,
+      description: symbol === activeSymbol ? 'Current active symbol' : undefined,
+    })),
+    { title, placeHolder }
+  );
+  return picked?.label;
+}
+
+async function configureSymbolTakeProfitStopLoss(symbolFromUI?: string) {
+  const normalizedFromUI = String(symbolFromUI ?? '').trim().toUpperCase();
+  const symbol = normalizedFromUI && isLikelyUsTicker(normalizedFromUI)
+    ? normalizedFromUI
+    : await pickSymbolForAction('Configure TP/SL', 'Choose a symbol to configure TP/SL percentages');
+  if (!symbol) {
+    vscode.window.showInformationMessage('No symbol available to configure.');
+    return;
+  }
+
+  const current = getSymbolRiskConfig(symbol);
+  const tpInput = await vscode.window.showInputBox({
+    title: `Take Profit % (${symbol})`,
+    prompt: 'Set take-profit percentage (e.g. 10 means +10%)',
+    value: current.takeProfitPercent.toString(),
+    validateInput: (value) => {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n <= 0 || n > 200) {
+        return 'Enter a number between 0 and 200.';
+      }
+      return undefined;
+    },
+  });
+
+  if (!tpInput) {
+    return;
+  }
+
+  const slInput = await vscode.window.showInputBox({
+    title: `Stop Loss % (${symbol})`,
+    prompt: 'Set stop-loss percentage (e.g. 5 means -5%)',
+    value: current.stopLossPercent.toString(),
+    validateInput: (value) => {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n <= 0 || n >= 100) {
+        return 'Enter a number between 0 and 100.';
+      }
+      return undefined;
+    },
+  });
+
+  if (!slInput) {
+    return;
+  }
+
+  const updated = await setSymbolRiskConfig(symbol, Number(tpInput), Number(slInput));
+  if (!updated) {
+    vscode.window.showWarningMessage('Invalid TP/SL configuration.');
+    return;
+  }
+
+  vscode.window.showInformationMessage(
+    `Updated ${symbol} TP/SL to +${Number(tpInput).toFixed(2)}% / -${Number(slInput).toFixed(2)}%.`
+  );
+
+  if (symbol === activeSymbol) {
+    await refreshStock({ advanceAfterSuccess: false });
+  }
+}
+
+function computeSmaAt(closes: number[], endIndexInclusive: number, window: number): number | null {
+  if (endIndexInclusive < window - 1) {
+    return null;
+  }
+  let sum = 0;
+  for (let i = endIndexInclusive - window + 1; i <= endIndexInclusive; i++) {
+    sum += closes[i];
+  }
+  return sum / window;
+}
+
+async function runMiniBacktestForSymbol(symbolFromUI?: string) {
+  const normalizedFromUI = String(symbolFromUI ?? '').trim().toUpperCase();
+  const symbol = normalizedFromUI && isLikelyUsTicker(normalizedFromUI)
+    ? normalizedFromUI
+    : await pickSymbolForAction('Run Historical Backtest', 'Choose a symbol to backtest');
+  if (!symbol) {
+    vscode.window.showInformationMessage('No symbol available to backtest.');
+    return;
+  }
+
+  const quote = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: `Backtesting ${symbol}...`,
+      cancellable: false,
+    },
+    async () => fetchStockData(symbol)
+  );
+
+  const history = quote.historyByRange['1y'].length >= 80 ? quote.historyByRange['1y'] : quote.historyByRange['3y'];
+  if (!history || history.length < 60) {
+    vscode.window.showWarningMessage(`Not enough historical data for ${symbol}.`);
+    return;
+  }
+
+  const closes = history.map((point) => point.close);
+  const initialCapital = 10000;
+  let cash = initialCapital;
+  let shares = 0;
+  let tradeCount = 0;
+
+  for (let i = 19; i < closes.length; i++) {
+    const close = closes[i];
+    const sma20 = computeSmaAt(closes, i, 20);
+    if (sma20 === null) {
+      continue;
+    }
+
+    if (shares === 0 && close > sma20) {
+      const buyShares = Math.floor(cash / close);
+      if (buyShares > 0) {
+        cash -= buyShares * close;
+        shares = buyShares;
+        tradeCount += 1;
+      }
+    } else if (shares > 0 && close < sma20) {
+      cash += shares * close;
+      shares = 0;
+      tradeCount += 1;
+    }
+  }
+
+  const firstClose = closes[0];
+  const lastClose = closes[closes.length - 1];
+  const finalValue = cash + shares * lastClose;
+  const strategyReturnPct = ((finalValue - initialCapital) / initialCapital) * 100;
+
+  const buyHoldShares = Math.floor(initialCapital / firstClose);
+  const buyHoldCash = initialCapital - buyHoldShares * firstClose;
+  const buyHoldFinal = buyHoldCash + buyHoldShares * lastClose;
+  const buyHoldReturnPct = ((buyHoldFinal - initialCapital) / initialCapital) * 100;
+
+  const panel = vscode.window.createWebviewPanel(
+    'stockTrackerBacktest',
+    `Backtest - ${symbol}`,
+    vscode.ViewColumn.One,
+    { enableScripts: false }
+  );
+
+  panel.webview.html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Backtest</title>
+  <style>
+    body { font-family: Segoe UI, sans-serif; margin: 0; padding: 20px; background: #0d1117; color: #e6edf3; }
+    .card { max-width: 760px; margin: 0 auto; border: 1px solid #30363d; background: #161b22; border-radius: 12px; padding: 18px; }
+    h1 { margin: 0 0 12px; font-size: 20px; }
+    .row { display: flex; justify-content: space-between; margin: 8px 0; color: #c9d1d9; }
+    .label { color: #8b949e; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>${symbol} Mini Backtest (MA20 Crossover)</h1>
+    <div class="row"><span class="label">Data points</span><span>${history.length}</span></div>
+    <div class="row"><span class="label">Trades</span><span>${tradeCount}</span></div>
+    <div class="row"><span class="label">Initial capital</span><span>$${initialCapital.toFixed(2)}</span></div>
+    <div class="row"><span class="label">Strategy final value</span><span>$${finalValue.toFixed(2)} (${strategyReturnPct.toFixed(2)}%)</span></div>
+    <div class="row"><span class="label">Buy & hold final value</span><span>$${buyHoldFinal.toFixed(2)} (${buyHoldReturnPct.toFixed(2)}%)</span></div>
+    <div class="row"><span class="label">Period</span><span>${new Date(history[0].timestamp * 1000).toLocaleDateString()} - ${new Date(history[history.length - 1].timestamp * 1000).toLocaleDateString()}</span></div>
+  </div>
+</body>
+</html>`;
+}
+
 async function showWatchlistManager() {
   const action = await vscode.window.showQuickPick(
     [
@@ -1897,6 +2267,8 @@ async function showWatchlistManager() {
       { label: '$(new-file) Create Group', value: 'create-group' },
       { label: '$(edit) Rename Group', value: 'rename-group' },
       { label: '$(x) Delete Group', value: 'delete-group' },
+      { label: '$(settings-gear) Configure Symbol TP/SL', value: 'configure-risk' },
+      { label: '$(history) Run Symbol Backtest', value: 'backtest' },
       { label: '$(graph) Analyze Group Decisions', value: 'analyze-group' },
       { label: '$(list-unordered) Show Groups', value: 'show-groups' },
       { label: '$(list-ordered) Show Watchlist', value: 'show' },
@@ -1943,6 +2315,16 @@ async function showWatchlistManager() {
 
   if (action.value === 'analyze-group') {
     await analyzeWatchlistGroupDecisions();
+    return;
+  }
+
+  if (action.value === 'configure-risk') {
+    await configureSymbolTakeProfitStopLoss();
+    return;
+  }
+
+  if (action.value === 'backtest') {
+    await runMiniBacktestForSymbol();
     return;
   }
 
@@ -2218,6 +2600,18 @@ export function activate(context: vscode.ExtensionContext) {
   );
 
   context.subscriptions.push(
+    vscode.commands.registerCommand('stockTracker.configureRisk', async () => {
+      await configureSymbolTakeProfitStopLoss();
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('stockTracker.backtestSymbol', async () => {
+      await runMiniBacktestForSymbol();
+    })
+  );
+
+  context.subscriptions.push(
     vscode.commands.registerCommand('stockTracker.showDetail', () => {
       showDetailPanel(context);
     })
@@ -2246,6 +2640,9 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('stockTracker')) {
+        if (e.affectsConfiguration('stockTracker.priceAlertsBySymbol')) {
+          triggeredPriceAlertKeys.clear();
+        }
         loadWatchlistFromConfig();
         scheduleRefresh();
         restartLivePanelPolling();
